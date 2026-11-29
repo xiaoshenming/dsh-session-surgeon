@@ -16,7 +16,19 @@
  * therefore restores the pre-prune surface and loses no message, turn or tool
  * result — which is what makes this repairable where a turn that simply kept
  * going past its `turn/end` (#7824) is not: there the rows are real work.
+ *
+ * The cut is only available when the pass is the whole tail. A pass that lands
+ * between two closed turns — the idle pruner running while the user is away, so
+ * the next turn is already in the log — leaves real work after it, and cutting
+ * back to its own `turn/end` would drop every later turn. There the repair
+ * still does not have to give up: only the replacement `tool/result` rows are
+ * unreadable, everything else the pass wrote (its `compaction/*` rows and the
+ * replacement `user/message` rows) is legal outside a turn, so dropping exactly
+ * those rows restores the same pre-prune surface. `seq` then has to be dense
+ * again, which is what `planDenseDrop` is for.
  */
+
+import { planDenseDrop } from "./renumber.mjs";
 
 /** Event types a prune pass is allowed to append after the last `turn/end`. */
 const DROPPABLE_TYPES = new Set(["compaction/prune"]);
@@ -98,4 +110,30 @@ export function planPruneTail(events) {
     };
   }
   return { cutIndex, cutSeq, dropped: tail.length, types: [...new Set(tail.map((event) => String(event?.type)))] };
+}
+
+/**
+ * Repair a pass the cut cannot take, by dropping only the rows the fold refuses.
+ *
+ * The replacement `tool/result` rows are the only part of an idle pass the
+ * reader cannot accept outside a turn; its `compaction/*` rows and replacement
+ * `user/message` rows are legal there, and the surface nodes the tool results
+ * shadowed are still in the log. Dropping exactly those rows therefore restores
+ * the pre-pass surface without cutting the turns after the pass — but the
+ * survivors must be renumbered, because v4 requires `event.seq === index`.
+ *
+ * Refused when a surviving row names a dropped one: a later pass that shadowed
+ * an earlier pass's replacement would have to be retargeted at the node that
+ * replacement had shadowed, and that is a surface rewrite this repair does not
+ * attempt.
+ *
+ * @param {object[]} events - the log as decoded.
+ * @returns {{events: object[], dropped: number[], seqs: number[], refuse?: undefined} | {refuse: string}}
+ */
+export function planPruneSurgery(events) {
+  const hits = prunePassHits(events);
+  if (hits.length === 0) return { refuse: "no replacement tool/result outside an open turn" };
+  const planned = planDenseDrop(events, hits.map((hit) => hit.seq));
+  if (planned.refuse !== undefined) return { refuse: planned.refuse };
+  return { events: planned.events, dropped: planned.dropped.length, seqs: planned.dropped };
 }

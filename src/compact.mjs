@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { decodeSessionBuffer, eventsSeqOk } from "./decode.mjs";
 import { backupThenWrite, encodeSession } from "./encode.mjs";
+import { mapReferences } from "./renumber.mjs";
 
 function completeTurnStarts(events) {
   const starts = [];
@@ -17,56 +18,15 @@ function completeTurnStarts(events) {
   return complete;
 }
 
-/** Members that name other events by seq, and the shape of the value each holds.
- *  Measured over a real store: `surfaceOp`/`sourceEventSeqs` sit on the event,
- *  the rest inside `data`; `throughSeq` (delivery) and `sourceEventSeq`
- *  (command/done) are singular. */
-const SEQ_ARRAY_MEMBERS = ["sourceEventSeqs", "shadowedSeqs", "messageSeqs"];
-const SEQ_SCALAR_MEMBERS = ["protectedHead", "headerSeq", "throughSeq", "sourceEventSeq"];
-const SEQ_RANGE_MEMBERS = ["shadowedRange"];
-const SEQ_OP_MEMBERS = ["surfaceOp"];
-
-function shiftSeq(value, from, outside, path) {
-  if (typeof value !== "number" || !Number.isSafeInteger(value)) return value;
-  if (value < from) {
-    outside.push(`${path} = ${value}`);
-    return value;
-  }
-  return value - from;
-}
-
 /**
  * Shift every seq-valued member of `node` by `from`, the number of events the
  * cut drops. The slice is a contiguous suffix, so a reference inside it maps
  * exactly; one that points at a dropped event has no answer and is collected in
  * `outside` for the caller to refuse on.
+ * @returns {unknown} the rebuilt event.
  */
-function shiftReferences(node, from, outside, path = "event") {
-  if (Array.isArray(node)) return node.map((item, i) => shiftReferences(item, from, outside, `${path}[${i}]`));
-  if (!node || typeof node !== "object") return node;
-  const out = {};
-  for (const [key, value] of Object.entries(node)) {
-    const at = `${path}.${key}`;
-    if (SEQ_ARRAY_MEMBERS.includes(key) && Array.isArray(value)) {
-      out[key] = value.map((item, i) => shiftSeq(item, from, outside, `${at}[${i}]`));
-    } else if (SEQ_SCALAR_MEMBERS.includes(key) && typeof value === "number") {
-      out[key] = shiftSeq(value, from, outside, at);
-    } else if (SEQ_RANGE_MEMBERS.includes(key) && value && typeof value === "object") {
-      const range = { ...value };
-      if (typeof range.start === "number") range.start = shiftSeq(range.start, from, outside, `${at}.start`);
-      if (typeof range.end === "number") range.end = shiftSeq(range.end, from, outside, `${at}.end`);
-      out[key] = range;
-    } else if (SEQ_OP_MEMBERS.includes(key) && value && typeof value === "object") {
-      const op = { ...value };
-      for (const bound of ["startSeq", "endSeq"]) {
-        if (typeof op[bound] === "number") op[bound] = shiftSeq(op[bound], from, outside, `${at}.${bound}`);
-      }
-      out[key] = op;
-    } else {
-      out[key] = shiftReferences(value, from, outside, at);
-    }
-  }
-  return out;
+function shiftReferences(node, from, outside) {
+  return mapReferences(node, (value) => (value < from ? undefined : value - from), outside);
 }
 
 /**
@@ -189,7 +149,7 @@ export function planCompact(decoded, { keepLastTurns } = {}) {
       mustWrite: false,
       refuse:
         "cannot compact: the kept slice still points at dropped events (" +
-        outside.slice(0, 3).join("; ") +
+        outside.slice(0, 3).map((hit) => `${hit.path} = ${hit.value}`).join("; ") +
         ") — repair and inspect are unaffected",
       droppedTurns: 0,
       keptTurns: complete.length,
