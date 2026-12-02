@@ -28,7 +28,7 @@
  * again, which is what `planDenseDrop` is for.
  */
 
-import { planDenseDrop } from "./renumber.mjs";
+import { mapReferences, planDenseDrop } from "./renumber.mjs";
 
 /** Event types a prune pass is allowed to append after the last `turn/end`. */
 const DROPPABLE_TYPES = new Set(["compaction/prune"]);
@@ -122,18 +122,72 @@ export function planPruneTail(events) {
  * the pre-pass surface without cutting the turns after the pass — but the
  * survivors must be renumbered, because v4 requires `event.seq === index`.
  *
- * Refused when a surviving row names a dropped one: a later pass that shadowed
- * an earlier pass's replacement would have to be retargeted at the node that
- * replacement had shadowed, and that is a surface rewrite this repair does not
- * attempt.
+ * A later pass can shadow an earlier pass's replacement, so a surviving
+ * `compaction/prune` or `compaction/summary` may name a row that is about to
+ * go. Those references are **retargeted at the node the dropped replacement had
+ * shadowed**: the replacement sat exactly where that node sits on the surface,
+ * so the moved reference still names the same slot, and the later pass keeps
+ * its meaning. A dropped replacement that shadows a span rather than one node,
+ * or one that shadows another row this repair also drops, has no single target
+ * and is refused rather than guessed.
  *
  * @param {object[]} events - the log as decoded.
- * @returns {{events: object[], dropped: number[], seqs: number[], refuse?: undefined} | {refuse: string}}
+ * @returns {{events: object[], dropped: number[], seqs: number[], retargeted: number, refuse?: undefined} | {refuse: string}}
  */
 export function planPruneSurgery(events) {
   const hits = prunePassHits(events);
   if (hits.length === 0) return { refuse: "no replacement tool/result outside an open turn" };
-  const planned = planDenseDrop(events, hits.map((hit) => hit.seq));
+
+  const bySeq = new Map(events.map((event) => [event.seq, event]));
+  const dropped = new Set(hits.map((hit) => hit.seq));
+  const retarget = new Map();
+  for (const seq of dropped) {
+    const operation = bySeq.get(seq)?.surfaceOp;
+    const startSeq = operation && typeof operation === "object" ? operation.startSeq : undefined;
+    const endSeq = operation && typeof operation === "object" ? operation.endSeq : undefined;
+    if (!Number.isSafeInteger(startSeq) || startSeq !== endSeq) {
+      return {
+        refuse:
+          "the replacement at seq " + String(seq) +
+          " shadows a span rather than one node, so a later pass's reference to it has no single target",
+      };
+    }
+    if (dropped.has(startSeq)) {
+      return {
+        refuse:
+          "the replacement at seq " + String(seq) + " shadows seq " + String(startSeq) +
+          ", which this repair also drops — the chain has no surviving anchor",
+      };
+    }
+    if (!bySeq.has(startSeq)) {
+      return {
+        refuse: "the replacement at seq " + String(seq) + " names seq " + String(startSeq) + ", which is not in the log",
+      };
+    }
+    retarget.set(seq, startSeq);
+  }
+
+  const kept = [];
+  for (const event of events) {
+    if (dropped.has(event.seq)) continue;
+    kept.push(mapReferences(event, (value) => retarget.get(value) ?? value, []));
+  }
+  for (const event of kept) {
+    const seqs = event?.data?.shadowedSeqs;
+    if (Array.isArray(seqs) && new Set(seqs).size !== seqs.length) {
+      return {
+        refuse:
+          "retargeting the replacements collapses two entries of a shadowed-seq list onto one node, so the span no longer matches the surface",
+      };
+    }
+  }
+
+  const planned = planDenseDrop(kept, [...dropped]);
   if (planned.refuse !== undefined) return { refuse: planned.refuse };
-  return { events: planned.events, dropped: planned.dropped.length, seqs: planned.dropped };
+  return {
+    events: planned.events,
+    dropped: planned.dropped.length,
+    seqs: planned.dropped,
+    retargeted: retarget.size,
+  };
 }
