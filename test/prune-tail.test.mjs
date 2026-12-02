@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { decodeSessionBuffer } from "../src/decode.mjs";
 import { encodeSession } from "../src/encode.mjs";
 import { planRepair } from "../src/repair.mjs";
-import { planPruneTail, prunePassHits } from "../src/prune-tail.mjs";
+import { planPruneSurgery, planPruneTail, prunePassHits } from "../src/prune-tail.mjs";
 import { SESSION_MODULE_PATH } from "../src/runtime.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -109,6 +109,112 @@ test("a tail that carries real work is refused, not truncated", () => {
   assert.match(planPruneTail(events).refuse, /carries 1 event\(s\) a prune pass did not write \(user\/message\)/);
 });
 
+test("a pass between two closed turns is repaired, not refused", async (t) => {
+  if (!SESSION_MODULE_PATH) {
+    t.skip("without a runtime the bundled fallback reads v0 only, so a v4 log is foreign-version");
+    return;
+  }
+  // The idle pruner ran between two turns: the cut has real work behind it, so
+  // the repair has to drop the replacement rows themselves and renumber.
+  const events = pruned();
+  events.push(
+    ev("turn/start", 9, { turn: 2 }),
+    ev("step/start", 10, { turn: 2, step: 1 }),
+    ev("assistant/message", 11, {
+      turn: 2,
+      step: 1,
+      message: {
+        id: "a11",
+        role: "assistant",
+        source: { kind: "model", provider: "p", model: "m" },
+        content: [{ type: "text", text: "next answer" }],
+      },
+      stream: [],
+    }, { surfaceOp: "append" }),
+    ev("step/end", 12, { turn: 2, step: 1 }),
+    ev("turn/end", 13, { turn: 2, reason: { kind: "completed" } }),
+  );
+  const decoded = decodeSessionBuffer(await encode(events));
+  assert.equal(decoded.health, "prune-tail-outside-turn");
+  const plan = planRepair(decoded);
+  assert.equal(plan.refuse, undefined);
+  assert.equal(plan.mustWrite, true);
+  assert.deepEqual(plan.actions.map((a) => a.code), ["prune-tail-outside-turn"]);
+  assert.match(plan.actions[0].detail, /dropped 1 replacement tool\/result row/);
+  assert.deepEqual(plan.events.map((event) => event.seq), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.equal(plan.events.at(-1).data.turn, 2, "the turn behind the pass survives");
+  assert.equal(plan.events[4].data.message.content[0].text, "original", "the unpruned result is the one that survives");
+  assert.equal(prunePassHits(plan.events).length, 0);
+});
+
+test("a dropped group still holding the pass's own prune row is accepted", async (t) => {
+  const v3to4 = SESSION_MODULE_PATH ? await officialFold() : null;
+  if (!v3to4) {
+    t.skip("official v3-to-v4 package not resolvable");
+    return;
+  }
+  const known = new Set(v3to4.RELEASED_V3_EVENT_TYPES);
+  const fold = (events) => v3to4.assertReleasedV4Relationships({ events, header: HEADER, inheritedEventCount: 0 }, known);
+  const events = pruned();
+  events.push(
+    ev("turn/start", 9, { turn: 2 }),
+    ev("step/start", 10, { turn: 2, step: 1 }),
+    ev("step/end", 11, { turn: 2, step: 1 }),
+    ev("turn/end", 12, { turn: 2, reason: { kind: "completed" } }),
+  );
+  assert.throws(() => fold(events), /tool\/result is outside an open turn/);
+  fold(planRepair(decodeSessionBuffer(await encode(events))).events);
+});
+
+test("a later pass that shadowed a dropped replacement is retargeted at the node it shadowed", () => {
+  // The second pass is legal (a turn is open), so it survives — and it names
+  // the first pass's replacement, which does not. The replacement sat exactly
+  // where the original result sits, so the reference moves there.
+  const events = [
+    ev("turn/start", 0, { turn: 1 }),
+    ev("step/start", 1, { turn: 1, step: 1 }),
+    ev("tool/result", 2, { turn: 1, step: 1, message: { id: "r2", role: "tool" } }, { surfaceOp: "append" }),
+    ev("step/end", 3, { turn: 1, step: 1 }),
+    ev("turn/end", 4, { turn: 1, reason: { kind: "completed" } }),
+    ev("compaction/prune", 5, { shadowedRange: { start: 2, end: 2 }, shadowedSeqs: [2] }),
+    ev("tool/result", 6, { turn: 1, step: 1, message: { id: "r6", role: "tool" } }, { surfaceOp: { op: "replace", startSeq: 2, endSeq: 2 }, sourceEventSeqs: [2] }),
+    ev("turn/start", 7, { turn: 2 }),
+    ev("step/start", 8, { turn: 2, step: 1 }),
+    ev("compaction/prune", 9, { shadowedRange: { start: 6, end: 6 }, shadowedSeqs: [6] }),
+    ev("tool/result", 10, { turn: 2, step: 1, message: { id: "r10", role: "tool" } }, { surfaceOp: { op: "replace", startSeq: 6, endSeq: 6 }, sourceEventSeqs: [6] }),
+    ev("step/end", 11, { turn: 2, step: 1 }),
+    ev("turn/end", 12, { turn: 2, reason: { kind: "completed" } }),
+  ];
+  assert.deepEqual(prunePassHits(events), [{ seq: 6, type: "tool/result" }]);
+  const planned = planPruneSurgery(events);
+  assert.equal(planned.refuse, undefined);
+  assert.equal(planned.dropped, 1);
+  assert.equal(planned.retargeted, 1);
+  assert.deepEqual(planned.events.map((event) => event.seq), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  // seq 9 (old) became 8, and now names the original result instead of the gone row
+  assert.deepEqual(planned.events[8].data.shadowedSeqs, [2]);
+  assert.deepEqual(planned.events[8].data.shadowedRange, { start: 2, end: 2 });
+  // the surviving replacement at old seq 10 now replaces the original slot
+  assert.deepEqual(planned.events[9].surfaceOp, { op: "replace", startSeq: 2, endSeq: 2 });
+  assert.deepEqual(planned.events[9].sourceEventSeqs, [2]);
+  assert.equal(prunePassHits(planned.events).length, 0);
+});
+
+test("a dropped replacement that shadows a span instead of one node refuses", () => {
+  const events = pruned();
+  events[8].surfaceOp = { op: "replace", startSeq: 4, endSeq: 6 };
+  events[8].sourceEventSeqs = [4, 5, 6];
+  assert.match(planPruneSurgery(events).refuse, /shadows a span rather than one node/);
+});
+
+test("a chain of dropped replacements with no surviving anchor refuses", () => {
+  const events = pruned();
+  events.push(
+    ev("compaction/prune", 9, { shadowedRange: { start: 8, end: 8 }, shadowedSeqs: [8] }),
+    ev("tool/result", 10, { turn: 1, step: 1, message: { id: "r10", role: "tool" } }, { surfaceOp: { op: "replace", startSeq: 8, endSeq: 8 }, sourceEventSeqs: [8] }),
+  );
+  assert.match(planPruneSurgery(events).refuse, /chain has no surviving anchor/);
+});
 test("a replacement that shadows at or after the cut is refused", () => {
   const events = pruned();
   events[8].sourceEventSeqs = [9];

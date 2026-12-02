@@ -24,7 +24,7 @@ import { titleReferenceHits, titleIssuesFrom, TITLE_CODE } from "./title.mjs";
 export { danglingToolCalls, emptyToolCallIds, missingMessageIds, turnEndReasonHits } from "./integrity.mjs";
 export { duplicateAdvertisedToolCallIds } from "./duplicates.mjs";
 export { turnStepImbalances } from "./turn-step.mjs";
-export { prunePassHits, planPruneTail } from "./prune-tail.mjs";
+export { planPruneSurgery, prunePassHits, planPruneTail } from "./prune-tail.mjs";
 
 /** Worst-first list of every health code `decodeSessionBuffer` can report. */
 export const HEALTH_RANK = [
@@ -494,7 +494,7 @@ export function decodeSessionBuffer(buf) {
         message:
           "replacement tool/result outside an open turn at seq " +
           shown.join(", ") + (seqs.length > shown.length ? " (first " + shown.length + " of " + seqs.length + ")" : "") +
-          " — the idle tool-result pruner appends its replacements after turn/end, but the released fold routes every non-append tool/result through requireTurn() and refuses the whole session with \"tool/result is outside an open turn\" (#8812); the replacements only shadow surface nodes that are still in the log, so repair cuts back to the turn/end the pass followed and drops nothing else",
+          " — the idle tool-result pruner appends its replacements after turn/end, but the released fold routes every non-append tool/result through requireTurn() and refuses the whole session with \"tool/result is outside an open turn\" (#8812); the replacements only shadow surface nodes that are still in the log, so repair drops them — cutting back to the turn/end the pass followed when the pass is the whole tail, or dropping just these rows and renumbering when later turns sit behind it",
         seqs: shown,
         count: seqs.length,
         types: [...new Set(pruneHits.map((hit) => hit.type))],
