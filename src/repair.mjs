@@ -9,7 +9,7 @@ import { applyMigrationFixes, MIGRATES_V0_ON_LOAD } from "./migrate.mjs";
 import { applyForwardEventShims } from "./forward-events.mjs";
 import { rewriteLiteralPluginSources } from "./message-shapes.mjs";
 import { disambiguateDuplicateToolCallIds } from "./duplicates.mjs";
-import { planPruneTail, prunePassHits } from "./prune-tail.mjs";
+import { planPruneSurgery, planPruneTail, prunePassHits } from "./prune-tail.mjs";
 import { turnStepImbalances } from "./turn-step.mjs";
 import { wrapFlatReplayStates } from "./replay-state.mjs";
 import { repairRetryChains, retryChainHits } from "./retry-chains.mjs";
@@ -42,6 +42,12 @@ const DEFAULT_STEPS = {
   settlement: true,
   closers: true,
 };
+
+/** Compact rendering of the seqs a repair touched, for the action detail. */
+function shortSeqList(seqs) {
+  const shown = seqs.slice(0, 12);
+  return shown.join(", ") + (seqs.length > shown.length ? " (first " + String(shown.length) + " of " + String(seqs.length) + ")" : "");
+}
 
 function lastTurnEndIndex(events) {
   for (let i = events.length - 1; i >= 0; i--) {
@@ -276,27 +282,58 @@ export function planRepair(decoded, { steps: stepOverrides } = {}) {
   if (steps.pruneTail && decoded.health === "prune-tail-outside-turn") {
     const planned = planPruneTail(events);
     if ("refuse" in planned) {
-      return { actions, events, header, mustWrite: false, refuse: planned.refuse };
+      // The pass is not the whole tail: the pruner ran between two closed
+      // turns, so cutting back to its own turn/end would drop every turn after
+      // it. Only the replacement `tool/result` rows are unreadable, so drop
+      // those and renumber instead of refusing the session.
+      const surgery = planPruneSurgery(events);
+      if ("refuse" in surgery) {
+        return {
+          actions,
+          events,
+          header,
+          mustWrite: false,
+          refuse: planned.refuse + "; dropping only the replacement rows is unavailable too — " + surgery.refuse,
+        };
+      }
+      if (prunePassHits(surgery.events).length > 0 || turnStepImbalances(surgery.events).length > 0) {
+        return {
+          actions,
+          events,
+          header,
+          mustWrite: false,
+          refuse: "dropping the idle prune pass would leave another refusal behind, so repair would trade one unloadable log for another",
+        };
+      }
+      events = surgery.events;
+      actions.push({
+        code: "prune-tail-outside-turn",
+        detail:
+          "dropped " + surgery.dropped + " replacement tool/result row(s) the fold cannot accept outside a turn (" +
+          shortSeqList(surgery.seqs) + ") and renumbered " + String(events.length) +
+          " surviving event(s) (#8812); the pass sits between closed turns, so cutting back to its turn/end would drop real work, but each dropped row only shadowed a surface node that is still in the log, so no message, turn or tool result is lost",
+      });
+    } else {
+      const kept = events.slice(0, planned.cutIndex + 1);
+      // Cutting the tail must leave nothing else behind: the dropped rows are
+      // themselves step-scoped, so the sibling detector would have flagged them.
+      if (prunePassHits(kept).length > 0 || turnStepImbalances(kept).length > 0) {
+        return {
+          actions,
+          events,
+          header,
+          mustWrite: false,
+          refuse: "truncating the idle prune pass would leave another refusal behind, so repair would trade one unloadable log for another",
+        };
+      }
+      events = kept;
+      actions.push({
+        code: "prune-tail-outside-turn",
+        detail:
+          "dropped " + planned.dropped + " idle-prune event(s) (" + planned.types.join(", ") +
+          ") after turn/end at seq " + planned.cutSeq + " (#8812); every replacement only shadowed surface nodes that are still in the log, so no message, turn or tool result is lost",
+      });
     }
-    const kept = events.slice(0, planned.cutIndex + 1);
-    // Cutting the tail must leave nothing else behind: the dropped rows are
-    // themselves step-scoped, so the sibling detector would have flagged them.
-    if (prunePassHits(kept).length > 0 || turnStepImbalances(kept).length > 0) {
-      return {
-        actions,
-        events,
-        header,
-        mustWrite: false,
-        refuse: "truncating the idle prune pass would leave another refusal behind, so repair would trade one unloadable log for another",
-      };
-    }
-    events = kept;
-    actions.push({
-      code: "prune-tail-outside-turn",
-      detail:
-        "dropped " + planned.dropped + " idle-prune event(s) (" + planned.types.join(", ") +
-        ") after turn/end at seq " + planned.cutSeq + " (#8812); every replacement only shadowed surface nodes that are still in the log, so no message, turn or tool result is lost",
-    });
   }
 
   if (steps.literalPluginSource && decoded.health === "v4-literal-plugin-source") {
