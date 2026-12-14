@@ -5,6 +5,7 @@
  * parseHeaderRecord / parseHeaderMeta). Zero runtime deps — do not import
  * @deepseek-ai/*.
  */
+import { isAbsolute } from "node:path";
 import { SESSION_FORMAT_VERSION as INSTALLED_FORMAT_VERSION } from "./runtime.mjs";
 
 /** Current logical version the installed harness writes. Historical gens are readable. */
@@ -72,9 +73,41 @@ function isBaseHeader(value) {
     Number.isSafeInteger(value.delegationDepth) &&
     value.delegationDepth >= 0 &&
     !Object.is(value.delegationDepth, -0) &&
-    (value.origin === void 0 || value.origin === "subagent") &&
+    // 0.3.0 widened the literal: a side session and a rewind each get their own.
+    (value.origin === void 0 || value.origin === "subagent" || value.origin === "side" || value.origin === "rewind") &&
     (value.agentPreset === void 0 || typeof value.agentPreset === "string")
   );
+}
+
+/** The fields a v4 header may carry (the reader's allow-list, 0.1.7 and 0.3.0 alike). */
+const V4_HEADER_FIELDS = new Set([
+  "type",
+  "version",
+  "id",
+  "createdAt",
+  "isSeeded",
+  "delegationDepth",
+  "cwd",
+  "parentSession",
+  "origin",
+  "agentPreset",
+]);
+
+/**
+ * The reader's v4 header checks that are not plain presence tests. Every one
+ * returns the released error text so a report can be compared with what the
+ * loader says.
+ */
+function v4HeaderProblem(value) {
+  const unexpected = Object.keys(value).find((key) => !V4_HEADER_FIELDS.has(key));
+  if (unexpected !== void 0) return "format v4 header has unexpected field " + unexpected;
+  if (value.cwd !== void 0 && (typeof value.cwd !== "string" || !isAbsolute(value.cwd))) {
+    return "format v4 header cwd must be absolute";
+  }
+  for (const key of ["parentSession", "agentPreset"]) {
+    if (value[key] !== void 0 && typeof value[key] !== "string") return "format v4 header " + key + " must be a string";
+  }
+  return null;
 }
 
 /** Type guard: a parsed first line is a well-formed session header of any known generation. */
@@ -168,6 +201,10 @@ function classifyParsed(parsed) {
   }
   if (hasRetiredFields(parsed)) {
     return { ok: false, code: "retired-fields", error: RETIRED_ERROR };
+  }
+  if (parsed.version >= 4) {
+    const problem = v4HeaderProblem(parsed);
+    if (problem !== null) return { ok: false, code: "header-parse-error", error: problem };
   }
   return { ok: true, code: "header-ok", header: fromHeaderLine(parsed) };
 }

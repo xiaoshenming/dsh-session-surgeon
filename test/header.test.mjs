@@ -72,3 +72,49 @@ test("classifyHeader uses the official not-header message", () => {
   assert.equal(classified.code, "not-header");
   assert.match(classified.error, /corrupt session log: first line is not a session header/);
 });
+
+/** A v4 header as the reader sees it (the `type` discriminator is not a header field). */
+function v4(extra = {}) {
+  return {
+    type: "session",
+    version: 4,
+    id: "session-v4-header",
+    createdAt: 1,
+    cwd: "/tmp/v4-header",
+    isSeeded: false,
+    delegationDepth: 0,
+    ...extra,
+  };
+}
+
+test("a v4 header takes only the fields the reader allows", (t) => {
+  if (SESSION_FORMAT_VERSION < 4) { t.skip("no v4 runtime"); return; }
+  assert.equal(classifyHeader(v4()).ok, true);
+  // 0.3.0 widened origin; a side session or a rewind is legal and must not
+  // become a header-parse-error here.
+  assert.equal(classifyHeader(v4({ origin: "subagent" })).ok, true);
+  assert.equal(classifyHeader(v4({ origin: "side" })).ok, true);
+  assert.equal(classifyHeader(v4({ origin: "rewind" })).ok, true);
+  const bad = classifyHeader(v4({ weirdField: 1 }));
+  assert.equal(bad.ok, false);
+  assert.equal(bad.code, "header-parse-error");
+  assert.match(bad.error, /format v4 header has unexpected field weirdField/);
+});
+
+test("a v4 header cwd must be absolute and parentSession a string", (t) => {
+  if (SESSION_FORMAT_VERSION < 4) { t.skip("no v4 runtime"); return; }
+  const rel = classifyHeader(v4({ cwd: "relative/path" }));
+  assert.equal(rel.ok, false);
+  assert.match(rel.error, /format v4 header cwd must be absolute/);
+  const parent = classifyHeader(v4({ parentSession: 7 }));
+  assert.equal(parent.ok, false);
+  assert.match(parent.error, /format v4 header parentSession must be a string/);
+  assert.equal(classifyHeader(v4({ cwd: undefined })).ok, true);
+});
+
+test("an origin outside the widened set is still refused", (t) => {
+  if (SESSION_FORMAT_VERSION < 4) { t.skip("no v4 runtime"); return; }
+  const bad = classifyHeader(v4({ origin: "bogus" }));
+  assert.equal(bad.ok, false);
+  assert.equal(bad.code, "header-parse-error");
+});
