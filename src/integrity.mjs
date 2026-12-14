@@ -139,3 +139,27 @@ export function turnEndReasonHits(events) {
   }
   return hits;
 }
+
+/**
+ * `header.isSeeded` versus the inherited end-seed marker.
+ *
+ * The v1→v2 stage (and the stored-log read behind it) requires exactly one
+ * state: a seeded header must carry a `session/end-seed` with
+ * `data.inherited === true`, and an unseeded header must carry none. Either
+ * mismatch refuses the whole log:
+ *   "released v2 seeded Session lacks an inherited end-seed marker"
+ *   "released v2 unseeded Session contains an inherited end-seed marker"
+ * Measured through the installed `readStoredLog` on a v4 fixture: both refuse
+ * while our decode reported ok before this check.
+ * @returns {{seq:number|null, kind:"missing"|"unexpected"}[]}
+ */
+export function seedMarkerHits(header, events) {
+  if (!header || typeof header.isSeeded !== "boolean") return [];
+  let marker = null;
+  for (const event of events ?? []) {
+    if (event?.type === "session/end-seed" && event.data?.inherited === true) marker = event.seq;
+  }
+  if (header.isSeeded && marker === null) return [{ seq: null, kind: "missing" }];
+  if (!header.isSeeded && marker !== null) return [{ seq: marker, kind: "unexpected" }];
+  return [];
+}

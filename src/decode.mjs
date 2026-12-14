@@ -5,7 +5,7 @@ import { SessionLogScanner, isExactHeaderRecord } from "./scanner.mjs";
 import { hasCompressedSeqRanges } from "./provenance.mjs";
 import { MIGRATION_REFUSES_DUPLICATE_TOOL_CALL_IDS, SUPPORTS_NATIVE_SEQ_RANGES } from "./runtime.mjs";
 import { forwardEventShims } from "./forward-events.mjs";
-import { danglingToolCalls, emptyToolCallIds, missingMessageIds, turnEndReasonHits } from "./integrity.mjs";
+import { danglingToolCalls, emptyToolCallIds, missingMessageIds, turnEndReasonHits, seedMarkerHits } from "./integrity.mjs";
 import { duplicateAdvertisedToolCallIds } from "./duplicates.mjs";
 import { flatReplayStateHits } from "./replay-state.mjs";
 import { MIGRATES_V0_ON_LOAD, migrationRefusalIssues } from "./migrate.mjs";
@@ -68,6 +68,7 @@ export const HEALTH_RANK = [
   "unknown-type",
   "empty-tool-call-id",
   "turn-end-reason-invalid",
+  "seed-marker-mismatch",
   "dangling-tool-call",
   "ok",
 ];
@@ -550,6 +551,22 @@ export function decodeSessionBuffer(buf) {
   for (const issue of titleIssuesFrom(titleFound)) {
     health = worse(health, issue.code);
     if (!issues.some((i) => i.code === issue.code)) issues.push(issue);
+  }
+  const seedHits = typeof fileVersion === "number" && fileVersion >= 2 ? seedMarkerHits(headerClass.header, finished.events) : [];
+  if (seedHits.length > 0) {
+    health = worse(health, "seed-marker-mismatch");
+    if (!issues.some((i) => i.code === "seed-marker-mismatch")) {
+      const hit = seedHits[0];
+      issues.push({
+        code: "seed-marker-mismatch",
+        message:
+          hit.kind === "missing"
+            ? "header.isSeeded is true but the log carries no session/end-seed with data.inherited === true — the reader refuses the whole log (`released v2 seeded Session lacks an inherited end-seed marker`); which side is right is not in the artifact, so repair only reports"
+            : "header.isSeeded is false but seq " + hit.seq + " is a session/end-seed with data.inherited === true — the reader refuses the whole log (`released v2 unseeded Session contains an inherited end-seed marker`); repair only reports",
+        seqs: seedHits.map((h) => h.seq).filter((seq) => seq !== null),
+        kind: hit.kind,
+      });
+    }
   }
   const badReasons = fileVersion >= 4 ? turnEndReasonHits(finished.events) : [];
   if (badReasons.length > 0) {
