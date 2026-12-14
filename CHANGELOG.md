@@ -4,7 +4,7 @@ All notable user-facing changes to dsh-session-surgeon. Dates are UTC.
 
 ## Unreleased
 
-> The rolling `#main` install reports **0.2.11** from 2026-10-25; this section is what that install carries.
+> The rolling `#main` install reports **0.2.12** from 2026-12-14; this section is what that install carries.
 
 ### Added
 
