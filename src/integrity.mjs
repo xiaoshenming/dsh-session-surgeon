@@ -92,21 +92,60 @@ export function emptyToolCallIds(events) {
   return hits;
 }
 
-/** Official replay boundary: user/message, assistant/message and tool/result
- *  must carry a non-empty message id, or the loader refuses the whole log. */
+/** The role the released seed demands for each message-bearing event type. */
+export const MESSAGE_ROLE_BY_TYPE = {
+  "system/message": "system",
+  "developer/message": "developer",
+  "user/message": "user",
+  "assistant/message": "assistant",
+  "tool/result": "tool",
+};
+
+/** The message record inside an event: user/message carries it as data. */
+function messageOf(event) {
+  const data = event?.data;
+  const record = data && typeof data === "object" ? data : undefined;
+  return event?.type === "user/message" ? record : record?.message;
+}
+
+/**
+ * Official replay boundary: every message-bearing event must carry a non-empty
+ * message id, or the loader refuses the whole log. The five types are the ones
+ * assertMessageEventShape checks (system and developer included).
+ */
 export function missingMessageIds(events) {
   const seqs = [];
   for (const event of events) {
-    const type = event.type;
-    if (type !== "user/message" && type !== "assistant/message" && type !== "tool/result") continue;
-    const data = event.data;
-    const record = data && typeof data === "object" ? data : undefined;
-    const message = type === "user/message" ? record : record?.message;
+    if (!Object.hasOwn(MESSAGE_ROLE_BY_TYPE, event.type)) continue;
+    const message = messageOf(event);
     if (!message || typeof message !== "object" || typeof message.id !== "string" || message.id === "") {
       seqs.push(event.seq);
     }
   }
   return seqs;
+}
+
+/**
+ * A message whose role is not the one its event type requires.
+ *
+ * The released seed checks message.role !== MESSAGE_ROLE_BY_TYPE[type] and
+ * refuses the whole log with `message must have role "<expected>"`. Older
+ * generations are normalised by their migration stage first — a raw v3
+ * tool/result legitimately carries role "user" — so callers gate this to v4.
+ * The expected role is a function of the event type, so it is repairable.
+ * @returns {{seq:number, type:string, expected:string, actual:string|undefined}[]}
+ */
+export function messageRoleHits(events) {
+  const hits = [];
+  for (const event of events ?? []) {
+    const expected = MESSAGE_ROLE_BY_TYPE[event?.type];
+    if (expected === undefined) continue;
+    const message = messageOf(event);
+    if (!message || typeof message !== "object") continue; // missing id is message-missing-id's
+    if (message.role === expected) continue;
+    hits.push({ seq: event.seq, type: event.type, expected, actual: message.role });
+  }
+  return hits;
 }
 
 /**

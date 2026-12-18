@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { decodeSessionBuffer, eventsSeqOk, missingMessageIds } from "./decode.mjs";
+import { decodeSessionBuffer, eventsSeqOk, missingMessageIds, messageRoleHits } from "./decode.mjs";
 import { backupThenWrite, encodeSession } from "./encode.mjs";
 import { interruptedTurnClosers } from "./closers.mjs";
 import { replaceLoneSurrogatesIn } from "./redact.mjs";
@@ -37,6 +37,7 @@ const DEFAULT_STEPS = {
   ptcSubCalls: true,
   loneSurrogate: true,
   messageId: true,
+  messageRole: true,
   headerFraming: true,
   titleReferences: true,
   settlement: true,
@@ -63,27 +64,46 @@ function firstGapIndex(events) {
   return -1;
 }
 
-/** Fill a non-empty id into user/message, assistant/message and tool/result
- *  events that the official replay boundary would refuse. Never drops events. */
+const MESSAGE_TYPES = new Set(["system/message", "developer/message", "user/message", "assistant/message", "tool/result"]);
+
+/** Put `patch` on the message record of a message-bearing event. */
+function patchMessage(event, message) {
+  const data = event.data;
+  if (event.type === "user/message") return { ...event, data: { ...data, ...message } };
+  return { ...event, data: { ...data, message } };
+}
+
+/** Fill a non-empty id into any message-bearing event the official replay
+ *  boundary would refuse. Never drops events. */
 function fillMissingMessageIds(events) {
   const seqs = missingMessageIds(events);
   if (seqs.length === 0) return { value: events, fixed: 0 };
   const value = events.map((event) => {
-    const type = event.type;
-    if (type !== "user/message" && type !== "assistant/message" && type !== "tool/result") return event;
+    if (!MESSAGE_TYPES.has(event.type)) return event;
     const data = event.data;
     const record = data && typeof data === "object" ? data : undefined;
-    const message = type === "user/message" ? record : record?.message;
+    const message = event.type === "user/message" ? record : record?.message;
     if (!message || typeof message !== "object" || (typeof message.id === "string" && message.id !== "")) {
       return event;
     }
-    const patched = { ...message, id: randomUUID() };
-    if (type === "user/message") {
-      return { ...event, data: { ...record, ...patched } };
-    }
-    return { ...event, data: { ...record, message: patched } };
+    return patchMessage(event, { ...message, id: randomUUID() });
   });
   return { value, fixed: seqs.length };
+}
+
+/** Give every message the role the released seed demands for its event type
+ *  (v4 only: a raw v3 tool/result legitimately carries role "user"). */
+function fillMessageRoles(events) {
+  const hits = messageRoleHits(events);
+  if (hits.length === 0) return { value: events, fixed: 0 };
+  const expected = new Map(hits.map((hit) => [hit.seq, hit.expected]));
+  const value = events.map((event) => {
+    const role = expected.get(event.seq);
+    if (role === undefined) return event;
+    const message = event.type === "user/message" ? event.data : event.data.message;
+    return patchMessage(event, { ...message, role });
+  });
+  return { value, fixed: hits.length };
 }
 
 /**
@@ -433,6 +453,18 @@ export function planRepair(decoded, { steps: stepOverrides } = {}) {
     if (filled.fixed > 0) {
       events = filled.value;
       actions.push({ code: "message-missing-id", detail: "filled " + filled.fixed + " missing message id(s)" });
+    }
+  }
+
+  const roleVersion = decoded.header?.version;
+  if (steps.messageRole && typeof roleVersion === "number" && roleVersion >= 4) {
+    const roles = fillMessageRoles(events);
+    if (roles.fixed > 0) {
+      events = roles.value;
+      actions.push({
+        code: "message-role-invalid",
+        detail: "set the role the v4 seed requires on " + roles.fixed + " message(s)",
+      });
     }
   }
 

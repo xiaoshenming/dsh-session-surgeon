@@ -5,7 +5,7 @@ import { SessionLogScanner, isExactHeaderRecord } from "./scanner.mjs";
 import { hasCompressedSeqRanges } from "./provenance.mjs";
 import { MIGRATION_REFUSES_DUPLICATE_TOOL_CALL_IDS, SUPPORTS_NATIVE_SEQ_RANGES } from "./runtime.mjs";
 import { forwardEventShims } from "./forward-events.mjs";
-import { danglingToolCalls, emptyToolCallIds, missingMessageIds, turnEndReasonHits, seedMarkerHits } from "./integrity.mjs";
+import { danglingToolCalls, emptyToolCallIds, missingMessageIds, messageRoleHits, turnEndReasonHits, seedMarkerHits } from "./integrity.mjs";
 import { duplicateAdvertisedToolCallIds } from "./duplicates.mjs";
 import { flatReplayStateHits } from "./replay-state.mjs";
 import { MIGRATES_V0_ON_LOAD, migrationRefusalIssues } from "./migrate.mjs";
@@ -21,7 +21,7 @@ import { prunePassHits } from "./prune-tail.mjs";
 import { stitchLiveWriterTail } from "./stitch.mjs";
 import { retryChainHits } from "./retry-chains.mjs";
 import { titleReferenceHits, titleIssuesFrom, TITLE_CODE } from "./title.mjs";
-export { danglingToolCalls, emptyToolCallIds, missingMessageIds, turnEndReasonHits } from "./integrity.mjs";
+export { danglingToolCalls, emptyToolCallIds, missingMessageIds, messageRoleHits, turnEndReasonHits } from "./integrity.mjs";
 export { duplicateAdvertisedToolCallIds } from "./duplicates.mjs";
 export { turnStepImbalances } from "./turn-step.mjs";
 export { planPruneSurgery, prunePassHits, planPruneTail } from "./prune-tail.mjs";
@@ -60,6 +60,7 @@ export const HEALTH_RANK = [
   "step-after-turn-end",
   "seq-gap-tail",
   "message-missing-id",
+  "message-role-invalid",
   "llm-retry-chain",
   "lone-surrogate",
   "zero-fill-tail",
@@ -596,6 +597,21 @@ export function decodeSessionBuffer(buf) {
           " — next model request will 400; a call whose step is still open at the tail is the ordinary crash shape and is not reported here (the engine's interrupted-turn closers write its result on resume); on 0.1.7 the same inner assertion (\"step/end leaves unresolved tool call\") refuses the session from both entry points, but the wrappers differ and that is how you tell them apart: reading a stored v4 log surfaces it inside SessionPersistenceCorruptionError as \"stored log is corrupt: … (raw log: <path>)\", while the v3→v4 restore/publish path surfaces a bare SessionFormatError (#4549) — and the result cannot be added offline (the step is closed) — probe: fixtures/probes/dangling-tool-call.json",
         seqs,
         callIds: dangling.map((d) => d.callId),
+      });
+    }
+  }
+  const roleHits = typeof fileVersion === "number" && fileVersion >= 4 ? messageRoleHits(finished.events) : [];
+  if (roleHits.length > 0) {
+    health = worse(health, "message-role-invalid");
+    if (!issues.some((i) => i.code === "message-role-invalid")) {
+      const seqs = roleHits.map((hit) => hit.seq);
+      issues.push({
+        code: "message-role-invalid",
+        message:
+          "message role does not match its event type at seq " + seqs.slice(0, 12).join(", ") +
+          " - the released seed refuses the whole log with message must have role \"" + roleHits[0].expected + "\" (" + roleHits[0].type + ")",
+        seqs,
+        count: roleHits.length,
       });
     }
   }
