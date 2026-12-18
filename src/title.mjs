@@ -46,9 +46,14 @@ function walk(events, visit) {
       if (source?.kind === "user") human.add(event.seq);
       continue;
     }
-    if (event.type !== "session/title") continue;
+    if (event.type !== "session/title" && event.type !== "session/title-llm-request") continue;
     visit(event, human);
   }
+}
+
+/** Value kind, for the reader's wording when a member has the wrong shape. */
+function kindOf(value) {
+  return value === undefined ? "missing" : value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
 }
 
 /**
@@ -60,27 +65,36 @@ export function titleReferenceHits(events) {
   const hits = [];
   walk(events, (event, human) => {
     const data = isObject(event.data) ? event.data : {};
-    const source = isObject(data.source) ? data.source : null;
+    const llm = event.type === "session/title-llm-request";
     const refs = data.messageSeqs;
-    // A missing source or a non-array list is refused by the shape gates, not here.
-    if (source === null || !Array.isArray(refs)) return;
-    const userTitle = source.kind === "user";
-    if (userTitle && refs.length > 0) {
-      hits.push({
-        seq: event.seq,
-        repair: [],
-        why: "a user title must carry an empty messageSeqs (" + refs.length + " citation(s) present)",
-      });
+    if (!Array.isArray(refs)) {
+      hits.push({ seq: event.seq, why: "messageSeqs is " + kindOf(refs) + " where the reader requires an array" });
       return;
     }
-    if (!userTitle && refs.length === 0) {
-      hits.push({
-        seq: event.seq,
-        why: "a " + String(source.kind) + " title must cite the messages it came from, and none are recorded",
-      });
-      return;
+    if (!llm) {
+      const source = isObject(data.source) ? data.source : null;
+      if (source === null) {
+        hits.push({ seq: event.seq, why: "title source is " + kindOf(data.source) + " where the reader requires an object" });
+        return;
+      }
+      const userTitle = source.kind === "user";
+      if (userTitle && refs.length > 0) {
+        hits.push({
+          seq: event.seq,
+          repair: [],
+          why: "a user title must carry an empty messageSeqs (" + refs.length + " citation(s) present)",
+        });
+        return;
+      }
+      if (!userTitle && refs.length === 0) {
+        hits.push({
+          seq: event.seq,
+          why: "a " + String(source.kind) + " title must cite the messages it came from, and none are recorded",
+        });
+        return;
+      }
+      if (userTitle) return;
     }
-    if (userTitle) return;
     const kept = [];
     const seen = new Set();
     for (const ref of refs) {
@@ -88,17 +102,38 @@ export function titleReferenceHits(events) {
       seen.add(ref);
       kept.push(ref);
     }
-    if (kept.length === refs.length) return;
-    const dropped = refs.filter((ref) => !kept.includes(ref));
-    hits.push(
-      kept.length > 0
-        ? {
-            seq: event.seq,
-            repair: kept,
-            why: "citation(s) " + dropped.join(", ") + " name no earlier human user/message",
-          }
-        : { seq: event.seq, why: "no citation names an earlier human user/message (" + refs.join(", ") + ")" },
-    );
+    if (kept.length !== refs.length) {
+      const dropped = refs.filter((ref) => !kept.includes(ref));
+      if (llm) {
+        hits.push({
+          seq: event.seq,
+          why: "citation(s) " + dropped.join(", ") + " name no earlier human user/message",
+        });
+      } else {
+        hits.push(
+          kept.length > 0
+            ? {
+                seq: event.seq,
+                repair: kept,
+                why: "citation(s) " + dropped.join(", ") + " name no earlier human user/message",
+              }
+            : { seq: event.seq, why: "no citation names an earlier human user/message (" + refs.join(", ") + ")" },
+        );
+      }
+    }
+    if (llm) {
+      const messages = data.messages;
+      const message = Array.isArray(messages) ? messages[0] : undefined;
+      const content = isObject(message) && Array.isArray(message.content) ? message.content : null;
+      const block = content ? content[0] : undefined;
+      const good =
+        Array.isArray(messages) && refs.length > 0 && messages.length === 1 && isObject(message) &&
+        message.role === "user" && isObject(message.source) && message.source.kind === "dsh-session-title-llm" &&
+        content !== null && content.length === 1 && isObject(block) && block.type === "text";
+      if (!good) {
+        hits.push({ seq: event.seq, why: "session/title-llm-request messages do not represent messageSeqs" });
+      }
+    }
   });
   return hits;
 }

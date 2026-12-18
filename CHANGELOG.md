@@ -4,12 +4,21 @@ All notable user-facing changes to dsh-session-surgeon. Dates are UTC.
 
 ## Unreleased
 
-> The rolling `#main` install reports **0.2.16** from 2026-12-18; this section is what that install carries.
+> The rolling `#main` install reports **0.2.17** from 2026-12-18; this section is what that install carries.
 
 ### Added
 
 - **`verify`: ask the installed reader instead of trusting our own model.** Every other command models the loader's gates; a model is a hypothesis, and this one has been wrong before. `dsh-session-surgeon verify [root]` hands each session file to the same entry point the app uses (`readStoredLog` from `@deepseek-ai/dsh-session-persistence-jsonl`) and prints its verdict next to ours — `accept`, or `refuse` with the reader's own message — so the answer to "which of my sessions is the broken one" comes from the loader rather than from us. That question is what makes one bad file poison a whole feature: session search cold-reads every persisted session and aborts on the first failure, so 8 unreadable sessions out of 170 turned every `session_search` call into `session history storage is unavailable` while exact reads still worked ([#10815](https://github.com/deepseek-ai/deepseek-harness/discussions/10815)). The report names the reader it used and its version, because that decides the verdict: on this machine the 0.1.7-rc.2 reader resolved from the checkout **refuses three sessions written by 0.2.1** for `job/registered`, which a 0.2.1 reader accepts — `DSH_SURGEON_READER=<path>` points it at a different copy. Reading is the only thing it does: a test asserts the file's bytes and mtime are unchanged afterwards, and with no reader installed the command says so and falls back to our health instead of guessing.
 ### Fixed
+
+- **A code review sweep found and fixed seven shapes** (team review pass, 2026-12-18).
+  - **Compressed `sourceEventSeqs` ranges are now expanded when seqs are remapped.** `encodeEvent` stores runs as `[start,end]` pairs; `planDenseDrop`/`planPruneSurgery` only mapped plain numbers, so after a drop a surviving pair named the wrong nodes (`fold: replacement sourceEventSeqs omit a shadowed surface node` → `afterHealth: surface-replacement-invalid`). Both now expand pairs to members, map each, and refuse instead of writing a stale range.
+  - **`surfaceHits` expanded compressed ranges before comparing.** A healthy v4 log whose `sourceEventSeqs` is a compressed pair (which the reader expands) was reported `surface-replacement-invalid`; the membership check now expands first.
+  - **`title.mjs` covers `session/title-llm-request` and the shape gates**: missing/non-array `messageSeqs`, missing/non-object `source`, and the `messages` shape (`messages.length !== 1` / role / `source.kind !== dsh-session-title-llm` / block shape) were `ok` while the reader refuses — six shapes, now reported.
+  - **A chained idle prune pass resolves transitively.** A second idle pass shadowing a replacement the first pass wrote was refused with `the chain has no surviving anchor`; the target now follows the chain to the surviving node (`afterHealth: ok`, fold accepts).
+  - **Coexisting repairable codes are repaired in one pass.** `planRepair` gated several steps on the single worst `decoded.health`, so e.g. `duplicate-tool-call-id` hid `prune-tail-outside-turn` and the written file was still refused. Those steps now run when their code appears anywhere in `decoded.issues`.
+  - **v4 `origin` allowed set follows the installed harness**: `side`/`rewind` are accepted from 0.3.0 on; earlier harnesses accept only `subagent` and refuse the rest.
+  - **A JSONL row that decodes to a non-record (`null`) no longer throws out of `decodeSessionBuffer`** (it crashed with `TypeError: Cannot read properties of null (reading 'seq')`); it is reported as `unparsable-line` like any other unusable row.
 
 - **`v0-descriptor-version` now follows the installed converter instead of the 0.1.7 rule** (community scout follow-up on #15951). 0.2.2-rc.1 widened the accepted `subagent/descriptor` versions from `[3]` to `SUBAGENT_DESCRIPTOR_VERSIONS = [1, 2, 3]`; our detector still flagged every version other than 3, so a v0 file carrying version 1 or 2 read as refused on a 0.3.0 runtime when the converter accepts it. The accepted set is now derived from the resolved `@deepseek-ai/dsh-session` package version (0.2.2+ → [1,2,3], older → [3]); it stays `[3]` when no runtime resolves. Repair still writes 3, which both accept.
 

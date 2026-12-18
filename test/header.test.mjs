@@ -8,6 +8,7 @@ import {
   parseHeaderRecord,
   toHeaderLine,
 } from "../src/header.mjs";
+import { V4_ORIGIN_WIDENED } from "../src/runtime.mjs";
 
 const good = {
   type: "session",
@@ -90,11 +91,12 @@ function v4(extra = {}) {
 test("a v4 header takes only the fields the reader allows", (t) => {
   if (SESSION_FORMAT_VERSION < 4) { t.skip("no v4 runtime"); return; }
   assert.equal(classifyHeader(v4()).ok, true);
-  // 0.3.0 widened origin; a side session or a rewind is legal and must not
-  // become a header-parse-error here.
+  // 0.3.0 widened origin; a side session or a rewind is legal there and must
+  // not become a header-parse-error. Earlier harnesses accept only subagent,
+  // so the expected result follows the installed runtime.
   assert.equal(classifyHeader(v4({ origin: "subagent" })).ok, true);
-  assert.equal(classifyHeader(v4({ origin: "side" })).ok, true);
-  assert.equal(classifyHeader(v4({ origin: "rewind" })).ok, true);
+  assert.equal(classifyHeader(v4({ origin: "side" })).ok, V4_ORIGIN_WIDENED);
+  assert.equal(classifyHeader(v4({ origin: "rewind" })).ok, V4_ORIGIN_WIDENED);
   const bad = classifyHeader(v4({ weirdField: 1 }));
   assert.equal(bad.ok, false);
   assert.equal(bad.code, "header-parse-error");

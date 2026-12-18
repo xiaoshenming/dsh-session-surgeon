@@ -124,3 +124,14 @@ test("the released fold refuses the citations and accepts the repaired ones", as
 
   fold(log(title(7, { kind: "provider", provider: "p" }, [2, 4])));
 });
+
+test("title shapes the reader refuses through the shape gate are reported too", () => {
+  const t = (type, data) => ({ type, seq: 5, time: 6, data });
+  assert.match(titleReferenceHits([t("session/title", { source: { kind: "provider" } })])[0].why, /messageSeqs/);
+  assert.match(titleReferenceHits([t("session/title", { messageSeqs: [] })])[0].why, /source/);
+  assert.match(titleReferenceHits([t("session/title", { messageSeqs: "x", source: { kind: "provider" } })])[0].why, /array/);
+  const llm = (data) => t("session/title-llm-request", data);
+  assert.match(titleReferenceHits([llm({ messageSeqs: [0] })])[0].why, /no earlier human/);
+  const bad = titleReferenceHits([llm({ messageSeqs: [2], messages: [{ role: "user", source: { kind: "other" }, content: [] }] })]);
+  assert.ok(bad.some((hit) => /do not represent/.test(hit.why)), "message shape gap is reported");
+});

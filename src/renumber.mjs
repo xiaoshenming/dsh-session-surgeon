@@ -15,7 +15,7 @@
  * @module dsh-session-surgeon/renumber
  */
 
-/** Members holding an array of seqs. */
+/** Members holding an array of seqs (which may mix ints with [start,end] pairs). */
 export const SEQ_ARRAY_MEMBERS = ["sourceEventSeqs", "shadowedSeqs", "messageSeqs"];
 
 /** Members holding one seq. */
@@ -63,7 +63,17 @@ export function mapReferences(node, map, unmapped, path = "event") {
   for (const [key, value] of Object.entries(node)) {
     const at = `${path}.${key}`;
     if (SEQ_ARRAY_MEMBERS.includes(key) && Array.isArray(value)) {
-      out[key] = value.map((item, i) => move(item, `${at}[${i}]`));
+      // A list may carry compressed [start,end] pairs (encodeSeqRanges writes
+      // them): expand each pair to its members so every seq gets mapped. Leaving
+      // the pair untouched after a drop names the wrong nodes.
+      out[key] = value.flatMap((item, i) => {
+        if (Array.isArray(item) && item.length === 2 && isSeq(item[0]) && isSeq(item[1]) && item[1] >= item[0]) {
+          const members = [];
+          for (let seq = item[0]; seq <= item[1]; seq += 1) members.push(move(seq, `${at}[${i}]`));
+          return members;
+        }
+        return [move(item, `${at}[${i}]`)];
+      });
     } else if (SEQ_SCALAR_MEMBERS.includes(key) && isSeq(value)) {
       out[key] = move(value, at);
     } else if (SEQ_RANGE_MEMBERS.includes(key) && value && typeof value === "object") {

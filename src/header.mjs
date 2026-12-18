@@ -6,7 +6,7 @@
  * @deepseek-ai/*.
  */
 import { isAbsolute } from "node:path";
-import { SESSION_FORMAT_VERSION as INSTALLED_FORMAT_VERSION } from "./runtime.mjs";
+import { SESSION_FORMAT_VERSION as INSTALLED_FORMAT_VERSION, V4_ORIGIN_WIDENED } from "./runtime.mjs";
 
 /** Current logical version the installed harness writes. Historical gens are readable. */
 export const SESSION_FORMAT_VERSION = INSTALLED_FORMAT_VERSION;
@@ -74,7 +74,10 @@ function isBaseHeader(value) {
     value.delegationDepth >= 0 &&
     !Object.is(value.delegationDepth, -0) &&
     // 0.3.0 widened the literal: a side session and a rewind each get their own.
-    (value.origin === void 0 || value.origin === "subagent" || value.origin === "side" || value.origin === "rewind") &&
+    // Earlier harnesses accept only "subagent", so the allowed set follows the
+    // installed runtime.
+    (value.origin === void 0 || value.origin === "subagent" ||
+      (V4_ORIGIN_WIDENED && (value.origin === "side" || value.origin === "rewind"))) &&
     (value.agentPreset === void 0 || typeof value.agentPreset === "string")
   );
 }

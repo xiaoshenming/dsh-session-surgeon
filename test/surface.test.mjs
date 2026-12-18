@@ -153,3 +153,10 @@ test("a header-only artifact still carries the surface array", async () => {
   const decoded = decodeSessionBuffer(await encodeSession({ header: HEADER, events: [] }));
   assert.deepEqual(decoded.surfaceHits, []);
 });
+
+test("compressed [start,end] sourceEventSeqs ranges are expanded before the comparison", async () => {
+  const events = surfaceEvents({ sourceEventSeqs: [[5, 5]] });
+  const decoded = await decode(events);
+  assert.deepEqual(decoded.surfaceHits, []);
+  assert.notEqual(decoded.health, "surface-replacement-invalid");
+});

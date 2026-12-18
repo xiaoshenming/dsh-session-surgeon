@@ -54,3 +54,23 @@ test("seq-valued members move with the surface operation they belong to", () => 
 test("dropping nothing is refused rather than reporting a no-op repair", () => {
   assert.match(planDenseDrop([ev("user/message", 0)], []).refuse, /no row to drop/);
 });
+
+test("a compressed [start,end] sourceEventSeqs list is expanded and shifts with the drop", () => {
+  const events = [
+    ev("user/message", 0), ev("user/message", 1), ev("user/message", 2), ev("user/message", 3),
+    ev("user/message", 4),
+    { ...ev("user/message", 5, { id: "u5" }), sourceEventSeqs: [[2, 4]] },
+  ];
+  const planned = planDenseDrop(events, [1]);
+  assert.equal(planned.refuse, undefined);
+  assert.deepEqual(planned.events[4].sourceEventSeqs, [1, 2, 3]);
+});
+
+test("a compressed range that includes a dropped seq refuses the drop", () => {
+  const events = [
+    ev("user/message", 0), ev("user/message", 1), ev("user/message", 2), ev("user/message", 3),
+    ev("user/message", 4),
+    { ...ev("user/message", 5, { id: "u5" }), sourceEventSeqs: [[2, 4]] },
+  ];
+  assert.match(planDenseDrop(events, [3]).refuse, /reference/);
+});

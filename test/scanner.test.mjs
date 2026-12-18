@@ -56,3 +56,16 @@ test("encode+decode round-trip of two events", async () => {
   assert.equal(decoded.health, "ok");
   assert.equal(decoded.events.length, 2);
 });
+
+test("a JSONL null row is unparsable-line, not a TypeError out of decode", async () => {
+  const { compressFrame } = await import("../src/zstd-frames.mjs");
+  const head = await compressFrame(JSON.stringify({ type: "session", ...header }) + "\n");
+  const body = await compressFrame(
+    JSON.stringify(ev("turn/start", 0, { turn: 1 })) + "\nnull\n" +
+      JSON.stringify(ev("turn/end", 1, { turn: 1, reason: { kind: "completed" } })) + "\n",
+  );
+  const decoded = decodeSessionBuffer(Buffer.concat([head, body]));
+  assert.equal(decoded.health, "unparsable-line");
+  assert.ok(decoded.issues.some((i) => i.code === "unparsable-line"));
+  assert.ok(decoded.events.every((event) => event && typeof event === "object"));
+});

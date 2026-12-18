@@ -113,6 +113,16 @@ function fillMessageRoles(events) {
 export function planRepair(decoded, { steps: stepOverrides } = {}) {
   const steps = { ...DEFAULT_STEPS, ...stepOverrides };
   const actions = [];
+  // decoded.health is a single worst code. A repairable code ranked below
+  // another repairable code would otherwise be skipped for that pass and the
+  // written file would still be refused; these steps only need their own code
+  // to be present somewhere in the issue list.
+  // Only when the decoder actually raised a health code: an issue that is
+  // merely reported (health stays ok on a runtime that would not refuse it)
+  // must not become a rewrite.
+  const hasCode = (code) =>
+    decoded.health === code ||
+    (decoded.health !== "ok" && (decoded.issues ?? []).some((issue) => issue.code === code));
   const header = decoded.header;
   const headerCode = decoded.headerClass?.code ?? (header ? "header-ok" : "header-frame-corrupt");
 
@@ -285,7 +295,7 @@ export function planRepair(decoded, { steps: stepOverrides } = {}) {
     }
   }
 
-  if (steps.duplicateToolCalls && decoded.health === "duplicate-tool-call-id") {
+  if (steps.duplicateToolCalls && hasCode("duplicate-tool-call-id")) {
     const rewritten = disambiguateDuplicateToolCallIds(events);
     if (rewritten.rewritten > 0) {
       events = rewritten.value;
@@ -299,7 +309,7 @@ export function planRepair(decoded, { steps: stepOverrides } = {}) {
     }
   }
 
-  if (steps.pruneTail && decoded.health === "prune-tail-outside-turn") {
+  if (steps.pruneTail && hasCode("prune-tail-outside-turn")) {
     const planned = planPruneTail(events);
     if ("refuse" in planned) {
       // The pass is not the whole tail: the pruner ran between two closed
@@ -356,7 +366,7 @@ export function planRepair(decoded, { steps: stepOverrides } = {}) {
     }
   }
 
-  if (steps.literalPluginSource && decoded.health === "v4-literal-plugin-source") {
+  if (steps.literalPluginSource && hasCode("v4-literal-plugin-source")) {
     const literal = rewriteLiteralPluginSources(events);
     if (literal.rewritten > 0) {
       events = literal.value;

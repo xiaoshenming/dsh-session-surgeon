@@ -87,6 +87,19 @@ export class SessionLogScanner {
       this.issues.push(next);
       return;
     }
+    // A JSONL line can decode to a non-record (e.g. the literal `null`): every
+    // later reader does event.seq, so treat it as an unusable row instead of
+    // throwing out of the whole decode.
+    if (!Array.isArray(decoded) || decoded.some((event) => event === null || typeof event !== "object" || Array.isArray(event))) {
+      const next = {
+        code: "unparsable-line",
+        message: `unparsable committed event at line ${this.eventLine}`,
+        line: this.eventLine,
+      };
+      this.issue ??= next;
+      this.issues.push(next);
+      return;
+    }
     if (parsed && (parsed.type === "text-chunks" || parsed.type === "reasoning-chunks" || parsed.type === "tool-call-chunks")) {
       this.packedRows += 1;
     }

@@ -142,29 +142,36 @@ export function planPruneSurgery(events) {
   const dropped = new Set(hits.map((hit) => hit.seq));
   const retarget = new Map();
   for (const seq of dropped) {
-    const operation = bySeq.get(seq)?.surfaceOp;
-    const startSeq = operation && typeof operation === "object" ? operation.startSeq : undefined;
-    const endSeq = operation && typeof operation === "object" ? operation.endSeq : undefined;
-    if (!Number.isSafeInteger(startSeq) || startSeq !== endSeq) {
-      return {
-        refuse:
-          "the replacement at seq " + String(seq) +
-          " shadows a span rather than one node, so a later pass's reference to it has no single target",
-      };
+    // A later idle pass can shadow a replacement an earlier pass wrote, so the
+    // target may itself be dropped: follow the chain to the surviving node.
+    let current = seq;
+    const seen = new Set();
+    for (;;) {
+      const operation = bySeq.get(current)?.surfaceOp;
+      const startSeq = operation && typeof operation === "object" ? operation.startSeq : undefined;
+      const endSeq = operation && typeof operation === "object" ? operation.endSeq : undefined;
+      if (!Number.isSafeInteger(startSeq) || startSeq !== endSeq) {
+        return {
+          refuse:
+            "the replacement at seq " + String(current) +
+            " shadows a span rather than one node, so a later pass's reference to it has no single target",
+        };
+      }
+      if (seen.has(current)) {
+        return { refuse: "the replacement chain at seq " + String(seq) + " loops and has no surviving anchor" };
+      }
+      seen.add(current);
+      if (!dropped.has(startSeq)) {
+        if (!bySeq.has(startSeq)) {
+          return {
+            refuse: "the replacement at seq " + String(seq) + " names seq " + String(startSeq) + ", which is not in the log",
+          };
+        }
+        retarget.set(seq, startSeq);
+        break;
+      }
+      current = startSeq;
     }
-    if (dropped.has(startSeq)) {
-      return {
-        refuse:
-          "the replacement at seq " + String(seq) + " shadows seq " + String(startSeq) +
-          ", which this repair also drops — the chain has no surviving anchor",
-      };
-    }
-    if (!bySeq.has(startSeq)) {
-      return {
-        refuse: "the replacement at seq " + String(seq) + " names seq " + String(startSeq) + ", which is not in the log",
-      };
-    }
-    retarget.set(seq, startSeq);
   }
 
   const kept = [];

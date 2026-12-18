@@ -40,7 +40,18 @@ const SURFACE_TYPES = new Set([
 /** Codes this module raises. */
 export const SURFACE_CODES = ["surface-replacement-invalid"];
 
+import { expandSeqRangeList } from "./provenance.mjs";
+
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The reader expands compressed [start,end] pairs before comparing; so must we. */
+function citedSeqs(list) {
+  try {
+    return expandSeqRangeList(list);
+  } catch {
+    return list;
+  }
+}
 const show = (value) => (value === undefined ? "undefined" : JSON.stringify(value));
 
 /**
@@ -84,7 +95,8 @@ export function surfaceHits(events) {
     if (!Array.isArray(event.sourceEventSeqs)) {
       return hit(`replacement sourceEventSeqs is ${show(event.sourceEventSeqs)} where the walker requires an array`);
     }
-    const missing = removed.filter((seq) => !event.sourceEventSeqs.includes(seq));
+    const cited = citedSeqs(event.sourceEventSeqs);
+    const missing = removed.filter((seq) => !cited.includes(seq));
     if (missing.length > 0) {
       return hit(`replacement sourceEventSeqs omit shadowed surface ${missing.join(", ")}`);
     }

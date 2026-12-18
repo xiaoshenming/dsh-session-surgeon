@@ -137,6 +137,12 @@ export const V0_DESCRIPTOR_VERSIONS = versionAtLeast(installedSessionVersion(ses
   : [3];
 
 /**
+ * 0.3.0-rc.1 widened the v4 header origin literal to subagent/side/rewind;
+ * 0.2.x and older accept only subagent.
+ */
+export const V4_ORIGIN_WIDENED = versionAtLeast(installedSessionVersion(session?.root ?? null), 0, 3, 0);
+
+/**
  * True when the installed harness session runtime was found. When false every
  * verdict below rests on the v0 fallback, which is a guess about the caller's
  * machine rather than a measurement of it — reports say so instead of dressing

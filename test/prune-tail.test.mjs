@@ -207,13 +207,25 @@ test("a dropped replacement that shadows a span instead of one node refuses", ()
   assert.match(planPruneSurgery(events).refuse, /shadows a span rather than one node/);
 });
 
-test("a chain of dropped replacements with no surviving anchor refuses", () => {
+test("a chain of dropped replacements resolves to the node it ultimately shadowed", () => {
   const events = pruned();
   events.push(
     ev("compaction/prune", 9, { shadowedRange: { start: 8, end: 8 }, shadowedSeqs: [8] }),
     ev("tool/result", 10, { turn: 1, step: 1, message: { id: "r10", role: "tool" } }, { surfaceOp: { op: "replace", startSeq: 8, endSeq: 8 }, sourceEventSeqs: [8] }),
   );
-  assert.match(planPruneSurgery(events).refuse, /chain has no surviving anchor/);
+  // 10 shadows 8, 8 shadows 4: both are dropped and references follow the
+  // chain to 4, which survives.
+  const planned = planPruneSurgery(events);
+  assert.equal(planned.refuse, undefined);
+  assert.equal(planned.dropped, 2);
+});
+
+test("a dropped replacement naming a seq that is not in the log still refuses", () => {
+  const events = pruned();
+  events.push(
+    ev("tool/result", 9, { turn: 1, step: 1, message: { id: "r9", role: "tool" } }, { surfaceOp: { op: "replace", startSeq: 99, endSeq: 99 }, sourceEventSeqs: [99] }),
+  );
+  assert.match(planPruneSurgery(events).refuse, /which is not in the log/);
 });
 test("a replacement that shadows at or after the cut is refused", () => {
   const events = pruned();
