@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { decodeSessionBuffer } from "../src/decode.mjs";
 import { planRepair } from "../src/repair.mjs";
 import { encodeSession } from "../src/encode.mjs";
-import { dshRequires } from "../src/runtime.mjs";
+import { dshRequires, V0_DESCRIPTOR_VERSIONS } from "../src/runtime.mjs";
 import {
   applyMigrationFixes,
   chunkProvenanceHits,
@@ -477,4 +477,11 @@ test("a v3 session with the system-prompt snapshot source needs no repair", asyn
   assert.deepEqual(decoded.issues.map((issue) => issue.code), []);
   assert.equal(decoded.health, "ok");
   assert.equal(planRepair(decoded).mustWrite, false);
+});
+
+test("descriptor versions the installed converter accepts are left alone", () => {
+  for (const version of V0_DESCRIPTOR_VERSIONS) {
+    assert.deepEqual(descriptorVersionHits([ev("subagent/descriptor", 0, { version, provider: "x" })]), []);
+  }
+  assert.deepEqual(descriptorVersionHits([ev("subagent/descriptor", 0, { version: 9, provider: "x" })]), [{ seq: 0, version: 9 }]);
 });

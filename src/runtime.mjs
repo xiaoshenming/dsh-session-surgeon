@@ -3,7 +3,7 @@
  * Surgeon stays zero-dependency: if @deepseek-ai/dsh-session is not
  * resolvable, callers use conservative fallbacks.
  */
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { delimiter, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -102,6 +102,39 @@ async function loadSessionModule() {
 }
 
 const session = await loadSessionModule();
+
+/** Version of the installed @deepseek-ai/dsh-session package, or null. */
+function installedSessionVersion(root) {
+  if (root === null) return null;
+  try {
+    const manifest = JSON.parse(readFileSync(join(dirname(root), "..", "package.json"), "utf8"));
+    return typeof manifest.version === "string" ? manifest.version : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Compare a released version string with a milestone, ignoring a prerelease tag. */
+function versionAtLeast(version, major, minor, patch) {
+  if (typeof version !== "string") return false;
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!m) return false;
+  const have = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const want = [major, minor, patch];
+  for (let i = 0; i < 3; i += 1) {
+    if (have[i] !== want[i]) return have[i] > want[i];
+  }
+  return true;
+}
+
+/**
+ * subagent/descriptor versions the installed v0→v1 converter accepts.
+ * 0.2.2-rc.1 widened the literal from [3] to SUBAGENT_DESCRIPTOR_VERSIONS
+ * [1, 2, 3]; older converters accept only 3.
+ */
+export const V0_DESCRIPTOR_VERSIONS = versionAtLeast(installedSessionVersion(session?.root ?? null), 0, 2, 2)
+  ? [1, 2, 3]
+  : [3];
 
 /**
  * True when the installed harness session runtime was found. When false every
